@@ -1,6 +1,7 @@
-// End-to-end smoke test of the BMS API against a real PostgreSQL.
+// End-to-end smoke test of the Super Gestion - POS API against a real PostgreSQL.
 // Usage: BMS_TEST_URL=http://localhost:4000/api PLATFORM_ADMIN_EMAIL=... PLATFORM_ADMIN_PASSWORD=... node tests/e2e.mjs
 // Creates two throw-away tenants. Run against a dev/staging stack, never production.
+import { createRequire } from 'node:module';
 const BASE = process.env.BMS_TEST_URL ?? 'http://localhost:4000/api';
 let failures = 0;
 const ok = (cond, msg) => { if (cond) console.log('  ✓', msg); else { failures++; console.log('  ✗', msg); } };
@@ -98,6 +99,28 @@ must(await admin.post(`${T}/printers`, { name: 'Bar', kind: 'kot', station_id: s
 must(await admin.post(`${T}/printers`, { name: 'Grill A', kind: 'kot', station_id: stGrill.id, connection: 'tcp://192.168.1.52:9100' }), 'grill printer 1');
 must(await admin.post(`${T}/printers`, { name: 'Grill B', kind: 'kot', station_id: stGrill.id, connection: 'tcp://192.168.1.53:9100' }), 'grill printer 2');
 ok((await admin.post(`${T}/printers`, { name: 'Bad', kind: 'kot', connection: 'tcp://192.168.1.54:9100' })).status === 400, 'KOT printer must belong to a kitchen / bar');
+// Printers installed on a restaurant computer: its print agent reports them; jobs go only to that computer.
+const { io: ioClient } = createRequire(new URL('../print-agent/package.json', import.meta.url))('socket.io-client');
+const agentA = must(await admin.post(`${T}/auth/devices`, { name: 'Kitchen PC', mode: 'print_agent' }), 'register print agent A');
+const agentB = must(await admin.post(`${T}/auth/devices`, { name: 'Bar PC', mode: 'print_agent' }), 'register print agent B');
+const agentJobs = { A: [], B: [] };
+const connectAgent = (key, token) => new Promise((resolve, reject) => {
+  const s = ioClient(new URL(BASE).origin, { path: '/api/socket.io', transports: ['websocket'], auth: { tenant: slug, deviceToken: token }, reconnection: false });
+  s.on('print:job', (j) => agentJobs[key].push(j));
+  s.on('connect', () => resolve(s));
+  s.on('connect_error', reject);
+});
+const sockA = await connectAgent('A', agentA.token), sockB = await connectAgent('B', agentB.token);
+sockA.emit('print:printers', ['EPSON TM-T20 Kitchen', 'Bad<name>', 'EPSON TM-T20 Kitchen']);
+await new Promise((r) => setTimeout(r, 500));
+const devA = must(await admin.get(`${T}/devices`), 'devices').find((d) => d.id === agentA.id);
+ok(JSON.stringify(devA.installed_printers) === '["EPSON TM-T20 Kitchen"]', 'print agent reports the printers installed on its computer (invalid names dropped)');
+ok((await admin.post(`${T}/printers`, { name: 'USB', kind: 'kot', station_id: stKitchen.id, connection: 'local://EPSON TM-T20 Kitchen' })).status === 400, 'installed printer needs its computer');
+const usb = must(await admin.post(`${T}/printers`, { name: 'Kitchen USB', kind: 'kot', station_id: stKitchen.id, connection: 'local://EPSON TM-T20 Kitchen', agent_device_id: agentA.id }), 'installed printer on agent A');
+ok(usb.agent_device_id === agentA.id, 'installed printer is linked to its computer');
+const netP = must(await admin.post(`${T}/printers`, { name: 'Net', kind: 'receipt', connection: 'tcp://192.168.1.60:9100', agent_device_id: agentA.id }), 'network printer ignores computer');
+ok(netP.agent_device_id === null, 'network printer is not tied to a computer');
+must(await admin.req('DELETE', `${T}/printers/${netP.id}`, {}), 'remove test network printer');
 const food = must(await admin.post(`${T}/menu/categories`, { name: 'Pizza', station_id: stKitchen.id, color: '#dc2626' }), 'food cat');
 const drinks = must(await admin.post(`${T}/menu/categories`, { name: 'Drinks', station_id: stBar.id, color: '#2563eb' }), 'drink cat');
 const pizza = must(await admin.post(`${T}/menu/items`, {
@@ -173,6 +196,11 @@ const myKots = kds.filter((k) => k.ticket_id === tk.id);
 ok(myKots.length === 2 && myKots.some((k) => k.station_name === 'Kitchen') && myKots.some((k) => k.station_name === 'Bar'), 'food → Kitchen KOT, drinks → Bar KOT');
 const jobs = must(await term.get(`${T}/print/jobs`), 'print jobs');
 ok(jobs.filter((j) => j.kind === 'kot' && j.status === 'pending').length >= 2, 'print jobs queued for both printers');
+await new Promise((r) => setTimeout(r, 500));
+ok(agentJobs.A.some((j) => j.connection === 'local://EPSON TM-T20 Kitchen'), 'KOT for the installed printer reaches its computer');
+ok(!agentJobs.B.some((j) => j.connection?.startsWith('local://')), 'other computers do not receive it');
+ok(agentJobs.B.some((j) => j.connection === 'tcp://192.168.1.50:9100'), 'network printer jobs still reach the agents');
+sockA.close(); sockB.close();
 // Any number of stations: an item can override its category's station, or skip the kitchen ticket.
 const steak = must(await admin.post(`${T}/menu/items`, { category_id: food.id, name: 'Steak', station_id: stGrill.id, prices: [{ branch_id: null, price: 900 }] }), 'item routed to Grill');
 const water = must(await admin.post(`${T}/menu/items`, { category_id: drinks.id, name: 'Water', no_kot: true, prices: [{ branch_id: null, price: 50 }] }), 'item without kitchen ticket');

@@ -1,4 +1,4 @@
-# BMS Restaurant — developer guide for Claude Code
+# Super Gestion - POS — developer guide for Claude Code
 
 Multi-tenant restaurant management + POS by **NEXUS RAJAN S.A.R.L**. Repo: https://github.com/sharlr/bms (branch `main`).
 Production URL shape: `https://bms.nexusrajan.com/{tenant}` (path-based tenancy, **one PostgreSQL database per tenant**).
@@ -49,7 +49,7 @@ and the code.
 | DB | **PostgreSQL 17**; master DB `bms_master` + one DB per tenant `bms_t_{slug}` with its own role |
 | Frontend | **React 19 + Vite** SPA, react-router-dom 7 (data router), lazy-loaded pages, Leaflet (lazy) for maps, `qrcode` |
 | Edge | Traefik v3 (TLS via ACME in prod) → `web` (nginx serving SPA) and `api` (Fastify on :4000) |
-| Printing | `print-agent/agent.mjs`, runs inside the restaurant LAN, connects **out** to the API over WSS, prints ESC/POS over TCP |
+| Printing | `print-agent/agent.mjs`, runs on a restaurant computer, connects **out** to the API over WSS, prints ESC/POS to network printers (TCP) or to printers installed on that computer (Windows spooler RAW / CUPS `lp -o raw`) |
 
 ---
 
@@ -104,7 +104,8 @@ Main tables (001_schema plus later migrations):
 companies (base currency, tax, receipt header/footer…) ─┬─ branches (timezone, lat/lng, online ordering/booking flags…)
   branches ─┬─ registers ─ pos_sessions (change fund, open/closed) ─ shift_reports (X/Z snapshots)
             ├─ floors (layout jsonb, width, height) ─ dining_tables (seats, shape, pos, qr_token)
-            ├─ printers (kind 'kot' + station_id | 'receipt')   ├─ devices (mode pos|waiter|takeaway|kiosk|kds|print_agent)
+            ├─ printers (kind 'kot' + station_id | 'receipt'; connection tcp://ip:port | local://<name> + agent_device_id | browser)
+            ├─ devices (mode pos|waiter|takeaway|kiosk|kds|print_agent; installed_printers jsonb reported by print agents)
             ├─ branch_stock (qty, min_qty)                      └─ branch_sequences (ticket/KOT/X/Z numbers; nextSeq())
   companies ─ prep_stations (unlimited kitchens/bars) · receipt_channels · payment_methods (cash|card|credit|mobile_money|voucher|other)
             · menu_categories (station_id, parent_id) ─ menu_items (station_id override, no_kot, tracks_stock, allergens)
@@ -126,7 +127,7 @@ users (argon2id password + PIN, role, theme, language en|fr|nl, position, landin
 Migration history: 002 currencies · 003 price per order type · 004 user prefs · 005 floor layout · 006 per-line kitchen + online
 payments · 007 more currencies (DJF…) · 008 remove delivery batches · 009 item images · 010 cooking notes · 011 tickets.closed_by
 · 012 landing page · 013 reservations + scheduled delivery + branch lat/lng + payments.value_at · 014 prep stations (replaces
-kot_route) · 015 language 'nl'.
+kot_route) · 015 language 'nl' · 016 installed printers (devices.installed_printers, printers.agent_device_id) · 017 printers.escpos (false = agent prints plain text through the OS driver; PDF printers save to Documents\Super Gestion - POS prints).
 
 Migrations: `master/migrate.ts` applies pending `*.sql` in name order, each in its own transaction, under an advisory lock,
 and records them in `schema_migrations`. If a tenant's migration fails, that tenant is logged and skipped; the API still starts.
@@ -221,6 +222,10 @@ is `{ path, label: '<column name>', nullLabel? }`.
 Rooms: `{tenant}:{branchId}` and `{tenant}:{branchId}:print` (print agent). Events: `tables:changed`, `order:new`,
 `order:paid`, `order:ready`, `ticket:paid`, `ticket:refunded`, `kds:new`, `kds:update`, `kds:void`, `kds:cancel`,
 `stock:low`, `session:closed`, `reservation:new`, `reservation:changed`, `print:job` (agent acks with `print:ack`).
+Print agents join `{tenant}:{branchId}:print` (network-printer jobs) **and** `{tenant}:{branchId}:print:{deviceId}`
+(jobs for printers installed on that computer only; `Events.print` picks the room from `job.agent_device_id`). Agents
+send `print:printers` (list of installed printer names) on connect and every 5 min; the server stores it in
+`devices.installed_printers`, and Settings → Printers (`pages/admin/Printers.tsx`) offers it as a dropdown.
 Backend: `const ev = new Events(req.tenant.slug); ev.branch(branchId, 'event', data); … after commit: ev.flush()`.
 Frontend: `useBranchEvents(branchId, ['kds:new', …], (event, data) => …)`.
 

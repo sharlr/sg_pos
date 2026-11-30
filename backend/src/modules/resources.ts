@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { randomToken } from '../lib/crypto.js';
+import { one } from '../lib/db.js';
 import { badRequest, forbidden } from '../lib/errors.js';
 import { ALL_PERMISSIONS } from '../lib/permissions.js';
 import { color, id, money, reqText, text } from '../lib/validate.js';
@@ -26,11 +27,21 @@ export function resourceRoutes(app: FastifyInstance) {
     path: '/printers', table: 'printers', scope: 'branch', readPerm: null, writePerm: 'org.manage',
     schema: z.object({
       name: reqText(60), kind: z.enum(['kot', 'receipt']), station_id: id.nullable(),
-      connection: z.string().regex(/^(tcp:\/\/[a-zA-Z0-9.-]{1,253}:\d{1,5}|browser|)$/, 'Use tcp://host:port or browser'),
+      // tcp://ip:port = network printer; local://<name> = printer installed on the print agent's computer.
+      connection: z.string().regex(/^(tcp:\/\/[a-zA-Z0-9.-]{1,253}:\d{1,5}|local:\/\/[^\x00-\x1f<>"]{1,200}|browser|)$/, 'Use tcp://host:port, an installed printer or browser'),
+      agent_device_id: id.nullable(), escpos: z.boolean(),
       chars_per_line: z.coerce.number().int().min(24).max(80), active,
-    }).partial({ active: true, chars_per_line: true, connection: true, station_id: true }),
-    refs: { station_id: { table: 'prep_stations', scope: 'company' } },
-    beforeWrite: (_req, d) => { if (d.kind === 'kot' && !d.station_id) throw badRequest('Choose the kitchen / bar this printer serves'); if (d.kind === 'receipt') d.station_id = null; },
+    }).partial({ active: true, chars_per_line: true, connection: true, station_id: true, agent_device_id: true, escpos: true }),
+    refs: { station_id: { table: 'prep_stations', scope: 'company' }, agent_device_id: { table: 'devices', scope: 'branch' } },
+    beforeWrite: async (req, d) => {
+      if (d.kind === 'kot' && !d.station_id) throw badRequest('Choose the kitchen / bar this printer serves');
+      if (d.kind === 'receipt') d.station_id = null;
+      if (typeof d.connection !== 'string') return;
+      if (!d.connection.startsWith('local://')) { d.agent_device_id = null; return; }
+      const agent = d.agent_device_id && await one(req.tenant.pool,
+        `SELECT 1 FROM devices WHERE id = $1 AND mode = 'print_agent' AND revoked_at IS NULL`, [d.agent_device_id]);
+      if (!agent) throw badRequest('Choose the computer (print agent) this printer is installed on');
+    },
   });
 
   registerCrud(app, {

@@ -187,7 +187,7 @@ export function authRoutes(app: FastifyInstance) {
     requirePerm(req, 'org.manage');
     const ctx = await branchCtx(req);
     return many(req.tenant.pool,
-      `SELECT d.id, d.name, d.mode, d.register_id, d.created_at, d.last_seen_at, d.revoked_at, u.full_name AS created_by_name
+      `SELECT d.id, d.name, d.mode, d.register_id, d.created_at, d.last_seen_at, d.revoked_at, d.installed_printers, u.full_name AS created_by_name
          FROM devices d LEFT JOIN users u ON u.id = d.created_by WHERE d.branch_id = $1 ORDER BY d.revoked_at NULLS FIRST, d.id`,
       [ctx.branchId]);
   });

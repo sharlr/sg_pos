@@ -67,12 +67,12 @@ export function initRealtime(server: HttpServer) {
   });
 
   io.on('connection', async (socket) => {
-    const { slug, branchId, printAgent } = socket.data as { slug: string; branchId: number; printAgent: boolean };
+    const { slug, branchId, printAgent, deviceId } = socket.data as { slug: string; branchId: number; printAgent: boolean; deviceId?: number };
     if (!printAgent) {
       socket.join(`${slug}:${branchId}`);
       return;
     }
-    socket.join(`${slug}:${branchId}:print`);
+    socket.join([`${slug}:${branchId}:print`, `${slug}:${branchId}:print:${deviceId}`]);
     const t = await getTenant(slug);
     if (!t) return socket.disconnect(true);
     socket.on('print:ack', async (msg: { jobId?: number; ok?: boolean; error?: string }) => {
@@ -83,11 +83,18 @@ export function initRealtime(server: HttpServer) {
         [msg.ok ? 'printed' : 'failed', msg.ok ? null : String(msg.error ?? '').slice(0, 300), msg.jobId, branchId],
       ).catch(() => undefined);
     });
+    // The agent reports the printers installed on its computer (offered in Settings → Printers).
+    socket.on('print:printers', async (names: unknown) => {
+      if (!Array.isArray(names)) return;
+      const list = [...new Set(names.filter((n): n is string => typeof n === 'string' && n.length <= 200 && /^[^\x00-\x1f<>"]+$/.test(n)))].slice(0, 100);
+      await t.pool.query('UPDATE devices SET installed_printers = $2, last_seen_at = now() WHERE id = $1', [deviceId, JSON.stringify(list)]).catch(() => undefined);
+    });
     // Replay anything queued while the agent was offline.
     const pending = await many(t.pool,
-      `SELECT pj.*, p.connection, p.chars_per_line FROM print_jobs pj LEFT JOIN printers p ON p.id = pj.printer_id
+      `SELECT pj.*, p.connection, p.chars_per_line, p.agent_device_id, p.escpos FROM print_jobs pj LEFT JOIN printers p ON p.id = pj.printer_id
         WHERE pj.branch_id = $1 AND pj.status IN ('pending','failed') AND pj.attempts < 5
-          AND pj.created_at > now() - interval '12 hours' ORDER BY pj.id`, [branchId]);
+          AND (p.agent_device_id IS NULL OR p.agent_device_id = $2)
+          AND pj.created_at > now() - interval '12 hours' ORDER BY pj.id`, [branchId, deviceId]);
     for (const job of pending) socket.emit('print:job', job);
   });
   return io;
@@ -100,8 +107,10 @@ export class Events {
   branch(branchId: number, event: string, data: unknown) {
     this.items.push({ room: `${this.slug}:${branchId}`, event, data });
   }
-  print(branchId: number, job: unknown) {
-    this.items.push({ room: `${this.slug}:${branchId}:print`, event: 'print:job', data: job });
+  /** Network printers: any agent of the branch. Installed printers: only the agent on that computer. */
+  print(branchId: number, job: { agent_device_id?: number | null }) {
+    const room = `${this.slug}:${branchId}:print` + (job.agent_device_id ? `:${job.agent_device_id}` : '');
+    this.items.push({ room, event: 'print:job', data: job });
   }
   flush() {
     for (const i of this.items) io?.to(i.room).emit(i.event, i.data);

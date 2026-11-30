@@ -101,7 +101,7 @@ export function backupRoutes(app: FastifyInstance) {
           yield chunk;
         }
       }, createWriteStream(file, { mode: 0o600 }));
-      if (head.toString('latin1') !== DUMP_MAGIC) throw badRequest('This is not a BMS backup file');
+      if (head.toString('latin1') !== DUMP_MAGIC) throw badRequest('This is not a Super Gestion - POS backup file');
     } catch (e) {
       await fs.rm(file, { force: true });
       throw e;

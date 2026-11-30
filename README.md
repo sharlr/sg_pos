@@ -1,4 +1,4 @@
-# BMS — Multi-Tenant Restaurant Management & POS
+# Super Gestion - POS — Multi-Tenant Restaurant Management & POS
 
 Restaurant POS (Odoo-style) with strict multi-tenancy, served under one domain:
 

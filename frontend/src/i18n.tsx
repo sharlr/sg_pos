@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import fr from './locales/fr.json';
 import nl from './locales/nl.json';
 
-export const SOFTWARE = { name: 'BMS Restaurant', initials: 'BMS', company: 'NEXUS RAJAN S.A.R.L', version: 'v1.1' };
+export const SOFTWARE = { name: 'Super Gestion - POS', initials: 'SG', company: 'NEXUS RAJAN S.A.R.L', version: 'v1.1' };
 export const LANGUAGES = [{ code: 'en', label: 'English' }, { code: 'fr', label: 'Français' }, { code: 'nl', label: 'Nederlands' }] as const;
 export type Lang = (typeof LANGUAGES)[number]['code'];
 export const THEMES = [

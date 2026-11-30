@@ -40,12 +40,13 @@ async function receiptData(c: Client, ctx: BranchCtx, ticketId: number) {
 }
 
 async function queueReceipt(c: Client, ctx: BranchCtx, ev: Events, ticketId: number) {
-  const printer = await one<any>(c, `SELECT id, connection, chars_per_line FROM printers WHERE branch_id = $1 AND kind = 'receipt' AND active AND connection LIKE 'tcp://%' ORDER BY id LIMIT 1`, [ctx.branchId]);
+  const printer = await one<any>(c, `SELECT id, connection, chars_per_line, agent_device_id, escpos FROM printers WHERE branch_id = $1 AND kind = 'receipt' AND active
+     AND (connection LIKE 'tcp://%' OR connection LIKE 'local://%') ORDER BY id LIMIT 1`, [ctx.branchId]);
   if (!printer) return false;
   const payload = await receiptData(c, ctx, ticketId);
   const job = await one<any>(c, `INSERT INTO print_jobs (branch_id, printer_id, kind, ref_id, payload) VALUES ($1,$2,'receipt',$3,$4) RETURNING *`,
     [ctx.branchId, printer.id, ticketId, JSON.stringify(payload)]);
-  ev.print(ctx.branchId, { ...job, connection: printer.connection, chars_per_line: printer.chars_per_line });
+  ev.print(ctx.branchId, { ...job, connection: printer.connection, chars_per_line: printer.chars_per_line, agent_device_id: printer.agent_device_id, escpos: printer.escpos });
   return true;
 }
 

@@ -1,4 +1,4 @@
-import { useT as useTr } from '../i18n';
+import { SOFTWARE, useT as useTr } from '../i18n';
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { api, setContext } from '../api';
@@ -10,7 +10,7 @@ export function Landing() {
   return (
     <div className="login-wrap">
       <div className="card login-card center">
-        <h1>{tr("BMS Restaurant Cloud")}</h1>
+        <h1>{SOFTWARE.name}</h1>
         <p className="muted">{tr("Open your restaurant at ")}<code>/{tr("{restaurant}")}</code>{tr(", e.g. ")}<code>{tr("/pizzahut")}</code>.</p>
       </div>
     </div>

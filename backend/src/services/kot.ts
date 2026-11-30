@@ -6,7 +6,7 @@ import { deductForLine, type LowStock } from './stock.js';
 /** Queue a kitchen ticket on every active printer of a station in this branch (or record that there is none). */
 export async function printToStation(c: Client, ctx: BranchCtx, stationId: number, refId: number, payload: object, ev: Events) {
   const printers = await many<any>(c,
-    `SELECT id, connection, chars_per_line FROM printers WHERE branch_id = $1 AND kind = 'kot' AND station_id = $2 AND active ORDER BY id`,
+    `SELECT id, connection, chars_per_line, agent_device_id, escpos FROM printers WHERE branch_id = $1 AND kind = 'kot' AND station_id = $2 AND active ORDER BY id`,
     [ctx.branchId, stationId]);
   if (!printers.length) {
     await c.query(`INSERT INTO print_jobs (branch_id, kind, ref_id, payload, status) VALUES ($1,'kot',$2,$3,'no_printer')`, [ctx.branchId, refId, JSON.stringify(payload)]);
@@ -16,7 +16,7 @@ export async function printToStation(c: Client, ctx: BranchCtx, stationId: numbe
     const job = await one<any>(c,
       `INSERT INTO print_jobs (branch_id, printer_id, kind, ref_id, payload) VALUES ($1,$2,'kot',$3,$4) RETURNING *`,
       [ctx.branchId, p.id, refId, JSON.stringify(payload)]);
-    ev.print(ctx.branchId, { ...job, connection: p.connection, chars_per_line: p.chars_per_line });
+    ev.print(ctx.branchId, { ...job, connection: p.connection, chars_per_line: p.chars_per_line, agent_device_id: p.agent_device_id, escpos: p.escpos });
   }
 }
 

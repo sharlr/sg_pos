@@ -19,6 +19,7 @@ import { MenuItems } from './MenuItems';
 import { Orders } from './Orders';
 import { ItemSalesReport, SettlementReport, StaffReport } from './RangeReports';
 import { MonthlyReport, ShiftHistory, XReport, ZReport } from './Reports';
+import { Printers } from './Printers';
 import { Branches, Companies, Devices, PrintJobs, Users } from './Settings';
 
 interface NavItem { to?: string; label: string; perm?: string; children?: NavItem[]; external?: boolean }
@@ -353,14 +354,7 @@ export function AdminApp() {
             <Route path="settings/users" element={g('users.manage', <Users />)} />
             <Route path="settings/roles" element={g('users.manage', <Roles />)} />
             <Route path="settings/devices" element={g('org.manage', <Devices />)} />
-            <Route path="settings/printers" element={g('org.manage', <CrudPage title={tr("Printers (per branch)")} path="/printers"
-              columns={[{ key: 'name', label: tr("Name") }, { key: 'kind', label: tr("Kind") }, { key: 'station_id', label: tr("Kitchen / bar") }, { key: 'connection', label: tr("Connection") }, { key: 'active', label: tr("Active") }]}
-              fields={[{ key: 'name', label: tr("Name"), required: true },
-                { key: 'kind', label: tr("Kind"), type: 'select', required: true, options: [{ value: 'kot', label: tr("Kitchen ticket (KOT)") }, { value: 'receipt', label: tr("Receipt") }] },
-                { key: 'station_id', label: tr("Kitchen / bar (for KOT printers)"), type: 'select', optionsFrom: { path: '/prep-stations', label: 'name', nullLabel: tr("— (receipt printer)") } },
-                { key: 'connection', label: tr("Connection"), help: tr("tcp://192.168.1.50:9100 (reached by the in-store print agent), or \"browser\" for receipts") },
-                { key: 'chars_per_line', label: tr("Characters per line"), type: 'number' }, { key: 'active', label: tr("Active"), type: 'bool' }]}
-              defaults={{ kind: 'kot', station_id: null, connection: 'tcp://192.168.1.50:9100', chars_per_line: 42, active: true }} />)} />
+            <Route path="settings/printers" element={g('org.manage', <Printers />)} />
             <Route path="settings/registers" element={g('org.manage', <CrudPage title={tr("Registers / Counters")} path="/registers"
               columns={[{ key: 'name', label: tr("Name") }, { key: 'active', label: tr("Active") }]} fields={[{ key: 'name', label: tr("Name"), required: true }, { key: 'active', label: tr("Active"), type: 'bool' }]} defaults={{ active: true }} />)} />
             <Route path="settings/payment-methods" element={g('org.manage', <CrudPage title={tr("Payment Methods")} path="/payment-methods"

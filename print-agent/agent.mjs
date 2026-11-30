@@ -1,8 +1,13 @@
-// BMS in-store print agent.
-// Runs on any PC / Raspberry Pi inside the restaurant LAN. It connects OUT to the BMS server over WSS
+// Super Gestion - POS in-store print agent.
+// Runs on any PC / Raspberry Pi inside the restaurant LAN. It connects OUT to the Super Gestion - POS server over WSS
 // (no inbound ports needed), receives KOT / receipt jobs for its branch and sends ESC/POS bytes to
-// network printers (tcp://ip:9100). Kitchen KOTs go to the kitchen printer, drinks to the beverage printer.
+// network printers (tcp://ip:9100) or to printers installed on this computer (local://<printer name>).
+// It reports this computer's installed printers to the server so they can be chosen in Settings → Printers.
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { io } from 'socket.io-client';
 
 const { BMS_URL, BMS_TENANT, BMS_DEVICE_TOKEN, ALLOWED_PRINTERS = '' } = process.env;
@@ -15,6 +20,7 @@ const allow = ALLOWED_PRINTERS.split(',').map((s) => s.trim()).filter(Boolean);
 // Only ever connect to printers on the local network (defence if the server were compromised).
 const isPrivate = (h) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.)/.test(h) || /\.local$/.test(h);
 function target(connection) {
+  if (connection?.startsWith('local://')) return { local: connection.slice('local://'.length) };
   const m = /^tcp:\/\/([a-zA-Z0-9.-]+):(\d{1,5})$/.exec(connection ?? '');
   if (!m) throw new Error(`Unsupported printer connection "${connection}"`);
   const [, host, port] = m;
@@ -85,16 +91,113 @@ function renderReceipt(p, w) {
 // ---------- Transport (one job at a time per printer) ----------
 const queues = new Map();
 function send(host, port, data) {
-  const key = `${host}:${port}`;
-  const prev = queues.get(key) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(() => new Promise((resolve, reject) => {
+  return enqueue(`${host}:${port}`, () => new Promise((resolve, reject) => {
     const sock = net.createConnection({ host, port, timeout: 8000 }, () => sock.end(Buffer.from(data, 'latin1')));
     sock.on('timeout', () => { sock.destroy(); reject(new Error('printer timeout')); });
     sock.on('error', reject);
     sock.on('close', (hadErr) => !hadErr && resolve());
   }));
+}
+function enqueue(key, fn) {
+  const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(fn);
   queues.set(key, next);
   return next;
+}
+
+// ---------- Printers installed on this computer ----------
+const isWin = process.platform === 'win32';
+const run = (cmd, args, opts = {}) => new Promise((resolve, reject) =>
+  execFile(cmd, args, { timeout: 30000, windowsHide: true, ...opts }, (e, out, err) => (e
+    // PowerShell wraps stderr with "#< CLIXML" / <Objs …> progress lines: keep only the message.
+    ? reject(new Error(String(err || e.message).split(/\r?\n/).filter((l) => l && !l.startsWith('#< CLIXML') && !l.startsWith('<Objs')).join(' ').trim() || e.message))
+    : resolve(out))));
+// PowerShell receives everything through env vars, so printer names are never parsed as code.
+const ps = (script, env = {}) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+  { env: { ...process.env, ...env } });
+
+async function listInstalled() {
+  const out = isWin ? await ps('Get-Printer | Select-Object -ExpandProperty Name') : await run('lpstat', ['-e']);
+  return out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+let installed = [];
+async function reportPrinters() {
+  try { installed = await listInstalled(); } catch (e) { console.error('cannot list installed printers:', e.message); }
+  if (socket.connected) socket.emit('print:printers', installed);
+  return installed;
+}
+
+// Windows: send raw ESC/POS bytes through the spooler (winspool WritePrinter, datatype RAW).
+const WIN_RAW = `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class BmsRaw {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public class DOCINFO { public string pDocName; public string pOutputFile; public string pDataType; }
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinter(string n, out IntPtr h, IntPtr d);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr h);
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern int StartDocPrinter(IntPtr h, int level, [In] DOCINFO di);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool EndDocPrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool StartPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool EndPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool WritePrinter(IntPtr h, byte[] b, int n, out int w);
+  public static void Send(string name, byte[] data) {
+    IntPtr h;
+    if (!OpenPrinter(name, out h, IntPtr.Zero)) throw new Exception("Cannot open printer " + name);
+    try {
+      if (StartDocPrinter(h, 1, new DOCINFO { pDocName = "Super Gestion - POS", pDataType = "RAW" }) == 0) throw new Exception("StartDocPrinter failed");
+      int w; StartPagePrinter(h); bool ok = WritePrinter(h, data, data.Length, out w); EndPagePrinter(h); EndDocPrinter(h);
+      if (!ok || w != data.Length) throw new Exception("WritePrinter failed");
+    } finally { ClosePrinter(h); }
+  }
+}
+"@
+try { [BmsRaw]::Send($env:BMS_PRINTER, [IO.File]::ReadAllBytes($env:BMS_FILE)) }
+catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`;
+
+// Normal printers (A4 / PDF / office): print the ticket as plain monospace text through the Windows driver.
+// Printers that ask for a file name (PORTPROMPT:, e.g. Microsoft Print to PDF) save to Documents\Super Gestion - POS prints instead.
+const WIN_TEXT = `$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Drawing
+  $script:lines = [IO.File]::ReadAllText($env:BMS_FILE).TrimEnd().Split([char]10)
+  $script:font = New-Object Drawing.Font('Consolas', 9)
+  $script:i = 0
+  $doc = New-Object Drawing.Printing.PrintDocument
+  $doc.DocumentName = 'Super Gestion - POS'
+  $doc.PrinterSettings.PrinterName = $env:BMS_PRINTER
+  if (-not $doc.PrinterSettings.IsValid) { throw "Cannot open printer $env:BMS_PRINTER" }
+  if ((Get-Printer -Name $env:BMS_PRINTER).PortName -eq 'PORTPROMPT:') {
+    $dir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Super Gestion - POS prints'
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $ext = if ($env:BMS_PRINTER -match 'PDF') { '.pdf' } else { '.xps' }
+    $doc.PrinterSettings.PrintToFile = $true
+    $doc.PrinterSettings.PrintFileName = Join-Path $dir ($env:BMS_DOC + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + $ext)
+  }
+  $doc.add_PrintPage({ param($s, $e)
+    $h = $script:font.GetHeight($e.Graphics); $y = $e.MarginBounds.Top
+    while ($script:i -lt $script:lines.Length -and $y + $h -le $e.MarginBounds.Bottom) {
+      $e.Graphics.DrawString($script:lines[$script:i], $script:font, [Drawing.Brushes]::Black, $e.MarginBounds.Left, $y); $y += $h; $script:i++ }
+    $e.HasMorePages = $script:i -lt $script:lines.Length })
+  $doc.Print()
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`;
+const plain = (s) => s.replace(/\x1b@|\x1b[Ea][\s\S]|\x1bB[\s\S]{2}|\x1d![\s\S]|\x1dV[\s\S]{2}/g, '');
+
+async function sendLocal(name, data, escpos = true, doc = 'Super Gestion - POS') {
+  // Only printers really installed here (defence if the server were compromised).
+  if (!installed.includes(name) && !(await reportPrinters()).includes(name)) throw new Error(`Printer "${name}" is not installed on this computer`);
+  const bytes = Buffer.from(escpos ? data : plain(data), 'latin1');
+  return enqueue(`local:${name}`, async () => {
+    if (!isWin) return new Promise((resolve, reject) => {
+      const p = spawn('lp', ['-d', name, ...(escpos ? ['-o', 'raw'] : [])], { stdio: ['pipe', 'ignore', 'pipe'] });
+      let err = '';
+      p.stderr.on('data', (d) => { err += d; });
+      p.on('error', reject);
+      p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || `lp exited with ${code}`))));
+      p.stdin.end(bytes);
+    });
+    const file = path.join(os.tmpdir(), `bms-print-${process.pid}-${Date.now()}.bin`);
+    await fs.writeFile(file, bytes);
+    try { await ps(escpos ? WIN_RAW : WIN_TEXT, { BMS_PRINTER: name, BMS_FILE: file, BMS_DOC: doc }); } finally { await fs.unlink(file).catch(() => undefined); }
+  });
 }
 
 const socket = io(BMS_URL, {
@@ -102,19 +205,20 @@ const socket = io(BMS_URL, {
   reconnectionDelayMax: 15000,
 });
 const seen = new Set();
-socket.on('connect', () => console.log(new Date().toISOString(), 'connected to', BMS_URL));
+socket.on('connect', () => { console.log(new Date().toISOString(), 'connected to', BMS_URL); reportPrinters(); });
+setInterval(reportPrinters, 5 * 60_000); // newly installed printers show up in Settings within 5 minutes
 socket.on('connect_error', (e) => console.error(new Date().toISOString(), 'connect error:', e.message));
 socket.on('print:job', async (job) => {
   if (seen.has(job.id)) return;
   seen.add(job.id);
   if (seen.size > 5000) seen.clear();
   try {
-    const { host, port } = target(job.connection);
+    const to = target(job.connection);
     const w = job.chars_per_line ?? 42;
     const data = job.kind === 'receipt' ? renderReceipt(job.payload, w) : renderKot(job.payload, w);
-    await send(host, port, data);
+    await (to.local ? sendLocal(to.local, data, job.escpos !== false, `${job.kind === 'receipt' ? 'Receipt' : 'KOT'}-${Number(job.id)}`) : send(to.host, to.port, data));
     socket.emit('print:ack', { jobId: job.id, ok: true });
-    console.log(new Date().toISOString(), `printed job ${job.id} (${job.kind}) on ${host}:${port}`);
+    console.log(new Date().toISOString(), `printed job ${job.id} (${job.kind}) on ${to.local ?? `${to.host}:${to.port}`}`);
   } catch (e) {
     seen.delete(job.id);
     socket.emit('print:ack', { jobId: job.id, ok: false, error: e.message });

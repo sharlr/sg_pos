@@ -76,7 +76,7 @@ Run it as a service (systemd):
 ```ini
 # /etc/systemd/system/bms-print-agent.service
 [Unit]
-Description=BMS print agent
+Description=Super Gestion - POS print agent
 After=network-online.target
 [Service]
 WorkingDirectory=/home/pi/bms/print-agent
